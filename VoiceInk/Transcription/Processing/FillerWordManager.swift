@@ -5,7 +5,11 @@ class FillerWordManager: ObservableObject {
 
     static let defaultFillerWords = [
         "uh", "um", "uhm", "umm", "uhh", "uhhh",
-        "hmm", "hm", "mmm", "mm", "mh", "ehh"
+        "hmm", "hm", "mmm", "mm", "mh", "ehh",
+        // Russian vocalized pauses. A standalone "а" is intentionally not
+        // included because it is a meaningful conjunction; repeated forms
+        // such as "а-а-а" are handled by TranscriptionOutputFilter.
+        "э", "эм", "эмм", "эммм", "мм", "ммм", "хм", "хмм", "ээ", "эээ"
     ]
 
     private let fillerWordsKey = "FillerWords"

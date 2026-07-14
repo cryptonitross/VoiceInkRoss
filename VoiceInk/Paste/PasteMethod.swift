@@ -1,8 +1,15 @@
 import Foundation
 
 enum PasteMethod: String, CaseIterable, Identifiable {
+    /// Uses regular clipboard paste in local apps and automatically switches
+    /// to Unicode keystrokes while TeamViewer is focused.
+    case automatic = "automatic"
     case standard = "default"
     case appleScript = "appleScript"
+    /// Types the transcript as Unicode keystrokes instead of pasting from the
+    /// clipboard. The only method that works inside TeamViewer / RDP / VNC
+    /// remote windows, where clipboard sync to the remote host is unreliable.
+    case remoteDesktop = "remoteDesktop"
 
     static let userDefaultsKey = "pasteMethod"
     static let legacyAppleScriptPasteKey = "useAppleScriptPaste"
@@ -11,11 +18,26 @@ enum PasteMethod: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
+        case .automatic:
+            return "Automatic (TeamViewer + Local Apps)"
         case .standard:
             return "Default"
         case .appleScript:
             return "AppleScript"
+        case .remoteDesktop:
+            return "Remote Desktop (TeamViewer / RDP / VNC)"
         }
+    }
+
+    /// Resolves the configured preference to the method that should be used
+    /// for the app currently receiving the transcription.
+    func resolved(for bundleIdentifier: String?) -> PasteMethod {
+        guard self == .automatic else { return self }
+        guard let bundleIdentifier else { return .standard }
+
+        return bundleIdentifier.lowercased().hasPrefix("com.teamviewer.")
+            ? .remoteDesktop
+            : .standard
     }
 
     static func current(in defaults: UserDefaults = .standard) -> PasteMethod {

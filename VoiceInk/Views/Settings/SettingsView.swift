@@ -202,7 +202,7 @@ struct SettingsView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("Paste Method")
-                        InfoTip("Default uses simulated Cmd+V key events. AppleScript can help when custom keyboard layouts do not paste correctly.")
+                        InfoTip("Automatic uses normal clipboard paste in local apps and types keystrokes directly when TeamViewer is focused. Default always uses simulated Cmd+V. AppleScript can help with custom keyboard layouts.")
                     }
                 }
                 .pickerStyle(.menu)

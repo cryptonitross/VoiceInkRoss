@@ -46,8 +46,8 @@ struct FillerWordsSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Remove filler words")
-                InfoTip("Automatically remove filler words like 'uh', 'um', 'hmm' from transcriptions.")
+                Text("Fast local cleanup")
+                InfoTip("Instantly removes vocal pauses and repetitions such as 'uh', 'um', 'а-а-а', 'э-э-э', and 'я я'. Runs fully on device with no API delay.")
                 Spacer()
                 Toggle("", isOn: $removeFillerWords)
                     .toggleStyle(.switch)

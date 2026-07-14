@@ -20,6 +20,9 @@ class CursorPaster {
     private static let prePasteDelay: TimeInterval = 0.10
     private static let pasteShortcutEventDelay: TimeInterval = 0.01
     private static let minimumClipboardRestoreDelay: TimeInterval = 0.25
+    private static let remoteDesktopModifierReleaseTimeout: TimeInterval = 0.50
+    private static let remoteDesktopFocusSettleDelay: TimeInterval = 0.15
+    private static let remoteDesktopInterCharacterDelay: TimeInterval = 0.002
 
     static func pasteAtCursor(_ text: String) {
         Task {
@@ -45,6 +48,19 @@ class CursorPaster {
 
     @MainActor
     private static func performPasteSession(_ text: String) async -> PasteResult {
+        let configuredMethod = PasteMethod.current()
+        let targetBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let pasteMethod = configuredMethod.resolved(for: targetBundleIdentifier)
+
+        // Remote desktop sessions need real keystrokes, not a clipboard paste.
+        // Avoid touching the user's local clipboard in this path altogether.
+        if pasteMethod == .remoteDesktop {
+            logger.notice("Using Remote Desktop paste for \(targetBundleIdentifier ?? "unknown app", privacy: .public)")
+            await waitForShortcutModifiersToBeReleased()
+            await wait(remoteDesktopFocusSettleDelay)
+            return await postPasteCommand(text, using: pasteMethod)
+        }
+
         let pasteboard = NSPasteboard.general
         let shouldRestoreClipboard = UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste")
         let savedContents = shouldRestoreClipboard ? snapshotClipboard(from: pasteboard) : []
@@ -61,7 +77,7 @@ class CursorPaster {
 
         await wait(prePasteDelay)
 
-        let pasteResult = await postPasteCommand()
+        let pasteResult = await postPasteCommand(text, using: pasteMethod)
         if shouldRestoreClipboard {
             scheduleClipboardRestore(
                 savedContents,
@@ -86,10 +102,13 @@ class CursorPaster {
     }
 
     @MainActor
-    private static func postPasteCommand() async -> PasteResult {
-        if PasteMethod.current() == .appleScript {
+    private static func postPasteCommand(_ text: String, using pasteMethod: PasteMethod) async -> PasteResult {
+        switch pasteMethod {
+        case .appleScript:
             return pasteUsingAppleScript() ? .commandPosted : .commandNotPosted
-        } else {
+        case .remoteDesktop:
+            return await typeUnicodeKeystrokes(text)
+        case .automatic, .standard:
             return await pasteFromClipboard()
         }
     }
@@ -211,6 +230,78 @@ class CursorPaster {
         guard seconds > 0 else { return }
         let nanoseconds = UInt64(seconds * 1_000_000_000)
         try? await Task.sleep(nanoseconds: nanoseconds)
+    }
+
+    // MARK: - Remote Desktop paste (Unicode keystrokes)
+
+    /// Types `text` directly into the focused window using
+    /// `CGEvent.keyboardSetUnicodeString`, one character at a time.
+    /// Required for TeamViewer / RDP / VNC sessions, where Cmd+V paste fails
+    /// because the local clipboard does not reliably sync to the remote host.
+    /// The remote machine receives real keystrokes character-by-character.
+    @MainActor
+    private static func typeUnicodeKeystrokes(_ text: String) async -> PasteResult {
+        guard AXIsProcessTrusted() else {
+            logger.error("Accessibility permission is required for Remote Desktop paste")
+            return .commandNotPosted
+        }
+        guard let source = CGEventSource(stateID: .privateState) else {
+            logger.error("Failed to create CGEventSource for Remote Desktop paste")
+            return .commandNotPosted
+        }
+
+        for character in text {
+            // UTF-16 handles BMP characters and surrogate pairs (emoji etc.).
+            let units = Array(character.utf16)
+            postUnicodeKey(source: source, units: units, keyDown: true)
+            postUnicodeKey(source: source, units: units, keyDown: false)
+            // TeamViewer can drop the beginning of a burst of back-to-back
+            // synthetic events. A tiny pacing delay keeps the remote input
+            // queue reliable while remaining much faster than human typing.
+            await wait(remoteDesktopInterCharacterDelay)
+        }
+
+        logger.notice("Typed \(text.count, privacy: .public) chars via Unicode keystrokes (Remote Desktop)")
+        return .commandPosted
+    }
+
+    /// Recording commonly stops on a modifier-key shortcut (for example,
+    /// Right Command). Do not start remote typing until macOS has observed the
+    /// corresponding key-up event, otherwise TeamViewer treats the first
+    /// characters as shortcuts and swallows the beginning of the transcript.
+    @MainActor
+    private static func waitForShortcutModifiersToBeReleased() async {
+        let modifierKeys: [CGKeyCode] = [
+            CGKeyCode(kVK_Command),
+            CGKeyCode(kVK_RightCommand),
+            CGKeyCode(kVK_Control),
+            CGKeyCode(kVK_RightControl),
+            CGKeyCode(kVK_Option),
+            CGKeyCode(kVK_RightOption),
+            CGKeyCode(kVK_Shift),
+            CGKeyCode(kVK_RightShift)
+        ]
+        let deadline = Date().addingTimeInterval(remoteDesktopModifierReleaseTimeout)
+
+        while Date() < deadline {
+            let isModifierPressed = modifierKeys.contains {
+                CGEventSource.keyState(.combinedSessionState, key: $0)
+            }
+            guard isModifierPressed else { return }
+            await wait(0.01)
+        }
+
+        logger.warning("Timed out waiting for shortcut modifiers to be released before Remote Desktop paste")
+    }
+
+    private static func postUnicodeKey(source: CGEventSource, units: [UInt16], keyDown: Bool) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else {
+            return
+        }
+        units.withUnsafeBufferPointer { buffer in
+            event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+        }
+        event.post(tap: .cghidEventTap)
     }
 
     // MARK: - Auto Send Keys

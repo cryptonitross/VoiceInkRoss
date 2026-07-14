@@ -56,6 +56,21 @@ struct TranscriptionOutputFilter {
     ]
 
     static func filter(_ text: String) -> String {
+        let fillerWordManager = FillerWordManager.shared
+        return filter(
+            text,
+            fillerWords: fillerWordManager.fillerWords,
+            removeFillerWords: fillerWordManager.isEnabled
+        )
+    }
+
+    /// Deterministic, on-device cleanup used before optional AI enhancement.
+    /// The overload also keeps the behavior easy to test without UserDefaults.
+    static func filter(
+        _ text: String,
+        fillerWords: [String],
+        removeFillerWords: Bool
+    ) -> String {
         var filteredText = text
 
         // Remove <TAG>...</TAG> blocks
@@ -73,22 +88,64 @@ struct TranscriptionOutputFilter {
             }
         }
 
-        // Remove filler words (if enabled)
-        if FillerWordManager.shared.isEnabled {
-            for fillerWord in FillerWordManager.shared.fillerWords {
-                let pattern = "\\b\(NSRegularExpression.escapedPattern(for: fillerWord))\\b[,.]?"
-                if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                    let range = NSRange(filteredText.startIndex..., in: filteredText)
-                    filteredText = regex.stringByReplacingMatches(in: filteredText, options: [], range: range, withTemplate: "")
-                }
+        if removeFillerWords {
+            // Remove vocalized hesitations such as "а-а-а", "э э э", "эээ"
+            // and "м-м". Requiring a repeated character preserves the normal
+            // Russian conjunction "а".
+            filteredText = replacingMatches(
+                in: filteredText,
+                pattern: #"(?iu)(?<![\p{L}\p{N}_])([аэым])(?:[\s\-–—]*\1){1,}(?![\p{L}\p{N}_])\s*[,;:]?\s*"#,
+                with: ""
+            )
+
+            // Remove configured filler tokens in any language. Unicode
+            // lookarounds are more reliable for Cyrillic than `\b`.
+            for fillerWord in fillerWords.sorted(by: { $0.count > $1.count }) {
+                let escapedWord = NSRegularExpression.escapedPattern(for: fillerWord)
+                let pattern = #"(?iu)(?<![\p{L}\p{N}_])"# + escapedWord + #"(?![\p{L}\p{N}_])\s*[,;:]?\s*"#
+                filteredText = replacingMatches(in: filteredText, pattern: pattern, with: "")
             }
+
+            // Collapse accidental consecutive repetitions: "я я хочу".
+            filteredText = replacingMatches(
+                in: filteredText,
+                pattern: #"(?iu)(?<![\p{L}\p{N}_])([\p{L}\p{N}_]+)(?:\s+\1){1,}(?![\p{L}\p{N}_])"#,
+                with: "$1"
+            )
         }
 
-        // Clean whitespace
+        // Repair whitespace and punctuation left behind by removed fillers.
+        filteredText = filteredText.replacingOccurrences(
+            of: #"\s+([,.!?;:])"#,
+            with: "$1",
+            options: .regularExpression
+        )
+        filteredText = filteredText.replacingOccurrences(
+            of: #"^[,;:\-–—]+\s*"#,
+            with: "",
+            options: .regularExpression
+        )
         filteredText = filteredText.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
         filteredText = filteredText.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        if removeFillerWords {
+            filteredText = capitalizingFirstLetter(in: filteredText)
+        }
+
         return filteredText
+    }
+
+    private static func replacingMatches(in text: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+    }
+
+    private static func capitalizingFirstLetter(in text: String) -> String {
+        guard let index = text.firstIndex(where: { $0.isLetter }) else { return text }
+        var result = text
+        result.replaceSubrange(index...index, with: String(text[index]).uppercased())
+        return result
     }
 
     static func applyUserCleanupPreferences(_ text: String) -> String {
