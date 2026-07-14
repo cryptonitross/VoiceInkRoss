@@ -6,13 +6,16 @@ struct MenuBarView: View {
     @EnvironmentObject var recorderUIManager: RecorderUIManager
     @EnvironmentObject var transcriptionModelManager: TranscriptionModelManager
     @EnvironmentObject var whisperModelManager: WhisperModelManager
-    @EnvironmentObject var hotkeyManager: HotkeyManager
+    @EnvironmentObject var recordingShortcutManager: RecordingShortcutManager
     @EnvironmentObject var menuBarManager: MenuBarManager
     @EnvironmentObject var updaterViewModel: UpdaterViewModel
     @EnvironmentObject var enhancementService: AIEnhancementService
     @EnvironmentObject var aiService: AIService
     @ObservedObject var audioDeviceManager = AudioDeviceManager.shared
-    @State private var launchAtLoginEnabled = LaunchAtLogin.isEnabled
+    // NOTE: LaunchAtLogin.isEnabled is a synchronous SMAppService query that
+    // deadlocks on ad-hoc-signed local builds (no Developer ID). Default to
+    // false at view init; the toggle still works once the app is open.
+    @State private var launchAtLoginEnabled = false
     @State private var menuRefreshTrigger = false
     @State private var isHovered = false
     
